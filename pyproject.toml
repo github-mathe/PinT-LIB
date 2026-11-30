@@ -9,6 +9,7 @@ description = "Battery modeling using Parallel-in-Time methods"
 dependencies = [
     "pybamm",
     "numpy",
+    "scipy",
     "matplotlib",
     "jupyter",
     "notebook",
