@@ -32,21 +32,35 @@ def _terminate(state):
 # --- Exact solution tests ---
 
 
-def test_dahlquist_exact_matches_analytical():
-    """The exact cycle solver should match the per-point exact solver."""
+def test_dahlquist_exact_event_samples_match_local_solution():
+    """Each sampled cycle uses its event's time, state, and coefficient."""
     problem = _make_problem()
-    _, _, t_ev, u_ev = problem.solve_dahlquist_exact_cycles(num_cycles=3, dt=1e-3)
+    t_all, u_all, t_ev, u_ev = problem.solve_dahlquist_exact_event_cycles(num_cycles=3, dt=0.05)
     assert np.all(np.diff(t_ev) > 0), "Event times must be monotonically increasing"
-    for t, u in zip(t_ev, u_ev):
-        u_check = problem.solve_dahlquist_exact(t)
-        assert abs(u - u_check) < 1e-10
+    np.testing.assert_allclose(u_all[[0, -1]], u_ev[[0, -1]], rtol=0, atol=1e-12)
+    for cycle in range(3):
+        in_cycle = (t_all > t_ev[cycle]) & (t_all <= t_ev[cycle + 1])
+        u_check = problem.solve_dahlquist_exact_local(t_all[in_cycle], cycle, t_ev[cycle], u_ev[cycle])
+        np.testing.assert_allclose(u_all[in_cycle], u_check, rtol=0, atol=1e-12)
+        assert u_all[in_cycle][-1] == pytest.approx(u_ev[cycle + 1], abs=1e-12)
 
 
-def test_dahlquist_exact_rejects_past_time():
-    """solve_dahlquist_exact should raise for t < t_start."""
+@pytest.mark.parametrize(
+    "invalid_args",
+    [
+        {"num_cycles": -1},
+        {"dt": 0},
+        {"dt": -0.1},
+        {"event_step": 0},
+        {"event_step": -0.1},
+        {"max_cycle_duration": 0},
+        {"max_cycle_duration": -1},
+    ],
+)
+def test_exact_event_cycles_reject_invalid_arguments(invalid_args):
     problem = _make_problem()
-    with pytest.raises(ValueError, match="Target time"):
-        problem.solve_dahlquist_exact(-1.0)
+    with pytest.raises(ValueError, match="nonnegative|positive"):
+        problem.solve_dahlquist_exact_event_cycles(**{"num_cycles": 1, **invalid_args})
 
 
 def test_dahlquist_exact_step_is_exact():
@@ -59,14 +73,153 @@ def test_dahlquist_exact_step_is_exact():
     # Start at t=0, u=1+0j; step to t=0.5
     t, u, h, cycle = 0.0, 1.0 + 0j, 0.5, 0
     u_next = method.step(t=t, u=u, h=h, rhs=None, jacobian=None, cycle=cycle, lam=lam, alpha=alpha)
-    u_exact = problem.solve_dahlquist_exact(t + h)
+    u_exact = problem.solve_dahlquist_exact_local(t + h, cycle, t_start=0, u_start=problem.u_start)
     assert abs(u_next - u_exact) < 1e-12, f"Exact step mismatch: {u_next} vs {u_exact}"
 
     # Step from a mid-cycle point
-    t2, u2 = 1.0, problem.solve_dahlquist_exact(1.0)
+    t2, u2 = 1.0, problem.solve_dahlquist_exact_local(1.0, cycle, t_start=0, u_start=problem.u_start)
     u_next2 = method.step(t=t2, u=u2, h=0.3, rhs=None, jacobian=None, cycle=0, lam=lam, alpha=alpha)
-    u_exact2 = problem.solve_dahlquist_exact(t2 + 0.3)
+    u_exact2 = problem.solve_dahlquist_exact_local(t2 + 0.3, cycle, t_start=0, u_start=problem.u_start)
     assert abs(u_next2 - u_exact2) < 1e-12
+
+
+@pytest.mark.parametrize("lam, alpha", [(1j, 1.0), (-1j, 1.0), (1j, -1.0), (-1j, -1.0)])
+def test_exact_local_rejects_resonance(lam, alpha):
+    problem = Dahlquist(t_start=0, u_start=1 + 0j, lam=lambda cycle: lam, alpha=alpha)
+
+    with pytest.raises(ValueError, match="(?i)resonance") as error:
+        problem.solve_dahlquist_exact_local(0.5, cycle=3, t_start=0, u_start=1 + 0j)
+
+    assert "cycle=3" in str(error.value)
+
+
+@pytest.mark.parametrize("lam", [1j * (1 + 1e-12), 1j * (1 - 1e-12), -1j * (1 + 1e-12), 1j * (1 + 1e-5), -0.01 + 1j])
+def test_exact_methods_allow_near_resonant_detuned_or_damped_coefficients(lam):
+    problem = Dahlquist(t_start=0, u_start=1 + 0j, lam=lambda cycle: lam, alpha=1)
+
+    solution = problem.solve_dahlquist_exact_local(np.array([0.0, 0.5]), cycle=0, t_start=0, u_start=1 + 0j)
+    stepped = DahlquistExact().step(t=0, u=1 + 0j, h=0.5, rhs=None, jacobian=None, cycle=0, lam=problem.params["lam"], alpha=1)
+
+    assert np.all(np.isfinite(solution))
+    assert np.isfinite(stepped)
+    assert solution[0] == pytest.approx(1 + 0j, abs=1e-9)
+
+
+def test_exact_event_cycles_detect_resonance_in_later_cycle():
+    problem = Dahlquist(
+        t_start=0,
+        u_start=1 + 0j,
+        lam=lambda cycle: 1j * (cycle + 1),
+        alpha=2,
+        event=lambda t, u, cycle, u_event: u.imag - u_event.imag,
+    )
+
+    with pytest.raises(ValueError, match="(?i)resonance") as error:
+        problem.solve_dahlquist_exact_event_cycles(2, dt=0.05)
+
+    assert "cycle=1" in str(error.value)
+
+
+def test_exact_step_rejects_resonance_in_requested_cycle():
+    method = DahlquistExact()
+
+    with pytest.raises(ValueError, match="(?i)resonance") as error:
+        method.step(t=0, u=1 + 0j, h=0.1, rhs=None, jacobian=None, cycle=1, lam=lambda cycle: 1j * (cycle + 1), alpha=2)
+
+    assert "cycle=1" in str(error.value)
+
+
+@pytest.mark.parametrize("lam", [0, 2j, -0.5])
+def test_exact_zero_forcing_uses_homogeneous_solution_including_zero_coefficient(lam):
+    t_start, u_start = 1.2, 2 - 0.3j
+    times = np.array([t_start, 1.5, 2.0])
+    lam_function = lambda cycle: lam
+    problem = Dahlquist(t_start=t_start, u_start=u_start, lam=lam_function, alpha=0)
+
+    exact = problem.solve_dahlquist_exact_local(times, cycle=0, t_start=t_start, u_start=u_start)
+    stepped = DahlquistExact().step(
+        t=t_start, u=u_start, h=0.8, rhs=None, jacobian=None, cycle=0, lam=lam_function, alpha=0
+    )
+
+    np.testing.assert_allclose(exact, u_start * np.exp(lam * (times - t_start)), rtol=0, atol=1e-14)
+    assert stepped == pytest.approx(exact[-1], abs=1e-14)
+
+
+def test_exact_event_cycles_recover_unforced_periods_from_nonzero_start():
+    """Returning upward to the initial level takes one full unforced period."""
+    t_start, u_start = 1.25, 1 + 0.4j
+    frequencies = 1 + 0.2 * np.arange(4)
+    problem = Dahlquist(
+        t_start=t_start,
+        u_start=u_start,
+        lam=lambda cycle: 1j * frequencies[cycle],
+        alpha=0,
+        event=lambda t, u, cycle, u_event: u.imag - u_event.imag,
+    )
+
+    t_all, u_all, t_event, u_event = problem.solve_dahlquist_exact_event_cycles(4, dt=0.05)
+
+    expected_times = np.r_[t_start, t_start + np.cumsum(2 * np.pi / frequencies)]
+    np.testing.assert_allclose(t_event, expected_times, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(u_event, u_start, rtol=0, atol=1e-10)
+    assert t_all[0] == t_start
+    assert t_all[-1] == t_event[-1]
+    assert np.all(np.diff(t_all) > 0)
+    assert np.max(np.diff(t_all)) <= 0.05 + 1e-12
+    np.testing.assert_allclose(u_all[[0, -1]], u_start, rtol=0, atol=1e-10)
+
+
+def test_exact_forced_cycles_follow_upward_events_instead_of_homogeneous_periods():
+    """Forcing shifts crossings, and lambda must switch at those crossings."""
+    problem = _make_problem()
+    _, _, t_event, u_event = problem.solve_dahlquist_exact_event_cycles(20, dt=0.05)
+    frequencies = 1 + 0.01 * np.arange(20)
+    t_period = np.r_[problem.t_start, problem.t_start + np.cumsum(2 * np.pi / frequencies)]
+
+    assert np.all(np.diff(t_event) > 5)
+    np.testing.assert_allclose(t_event[1:3], [6.283364763329381, 12.49420197509729], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(u_event.imag, 0, rtol=0, atol=1e-10)
+    assert np.all(frequencies * u_event[1:].real > 0)
+    assert np.max(np.abs(t_event - t_period)) > 0.02
+
+
+def test_exact_event_endpoint_accuracy_does_not_depend_on_plot_sampling():
+    problem = _make_problem()
+    coarse_t, _, coarse_events, coarse_states = problem.solve_dahlquist_exact_event_cycles(3, dt=0.2)
+    fine_t, _, fine_events, fine_states = problem.solve_dahlquist_exact_event_cycles(3, dt=0.002)
+
+    assert len(fine_t) > len(coarse_t)
+    np.testing.assert_allclose(coarse_events, fine_events, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(coarse_states, fine_states, rtol=0, atol=1e-12)
+
+
+def test_exact_event_cycles_require_an_event_function():
+    problem = Dahlquist(t_start=0, u_start=1 + 0j, lam=lambda cycle: 1j, alpha=0)
+
+    with pytest.raises(ValueError, match="event"):
+        problem.solve_dahlquist_exact_event_cycles(1)
+
+
+def test_exact_event_cycles_report_unreachable_crossing():
+    problem = Dahlquist(
+        t_start=0,
+        u_start=1 + 0j,
+        lam=lambda cycle: 1j,
+        alpha=0,
+        event=lambda t, u: u.imag - 2,
+    )
+
+    with pytest.raises(RuntimeError, match="event|crossing"):
+        problem.solve_dahlquist_exact_event_cycles(1, max_cycle_duration=8)
+
+
+def test_exact_event_zero_cycles_return_initial_state():
+    t_all, u_all, t_event, u_event = _make_problem().solve_dahlquist_exact_event_cycles(0)
+
+    np.testing.assert_array_equal(t_all, [0])
+    np.testing.assert_array_equal(t_event, [0])
+    np.testing.assert_array_equal(u_all, [1 + 0j])
+    np.testing.assert_array_equal(u_event, [1 + 0j])
 
 
 # --- Backward Euler convergence ---

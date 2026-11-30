@@ -25,14 +25,12 @@ dtEx = 0.0001
 def lam(cycle):
     return 1j * (1 + 0.01 * (cycle + ev_Start))
 
-
 alpha = 6.001  # to avoid resonance regime
 
 
 # define event and termination functions
 def event(t, u, cycle, u_event):
     return np.imag(u) - np.imag(u_event)
-
 
 def terminate(state):
     return abs(alpha**2 + lam(state.cycle) ** 2) < 1e-10
@@ -41,10 +39,6 @@ def terminate(state):
 # Create Dahlquist problem and Backward Euler method
 problem = Dahlquist(t_start=t_start, u_start=u_start, lam=lam, alpha=alpha, event=event)
 methodNum = DahlquistBE()
-methodEx = DahlquistExact()
-
-# define a function to create a PropagationState with the event value
-# make_state = lambda t, u, cycle: PropagationState(t=t, u=u, cycle=cycle, u_event=u)
 
 # %%
 # Solve the Dahlquist problem for a number of cycles and plot the results
@@ -56,9 +50,7 @@ try:
     tNum, uNum, teNum, ueNum = solve_dahlquist_cycles(
         problem=problem, method=methodNum, dt=dtNum, num_cycles=num_cycles, terminate_cycle=terminate, save_history=True
     )
-    tTh, uTh, teTh, ueTh = solve_dahlquist_cycles(
-        problem=problem, method=methodEx, dt=dtEx, num_cycles=num_cycles, terminate_cycle=terminate, save_history=True
-    )
+    tTh, uTh, teTh, ueTh = problem.solve_dahlquist_exact_event_cycles(num_cycles, dt=dtEx)
 
     # Plotting the results
     plt.plot(uNum.real, uNum.imag, label="Numerical")
@@ -85,9 +77,8 @@ for i, dt in enumerate(dtVals):
             terminate_cycle=terminate,
             save_history=True,
         )
-        tTh, uTh, teTh, ueTh = solve_dahlquist_cycles(
-            problem=problem, method=methodEx, dt=dt, num_cycles=num_cycles, terminate_cycle=terminate, save_history=True
-        )
+        tTh, uTh, teTh, ueTh = problem.solve_dahlquist_exact_event_cycles(num_cycles, dt=dtEx)
+
     except Exception as e:
         print(f"An error occurred during the simulation: {e}")
         continue

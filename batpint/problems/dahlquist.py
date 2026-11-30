@@ -1,9 +1,25 @@
 import numpy as np
+from scipy.optimize import brentq
 
 from batpint.parareal.timestepper_propagator import TimeStepperPropagator
 from batpint.problems.base_problem import Problem
 from batpint.time_integration.base_method import IntegrationMethod
 from batpint.timestepping.timestepper import TimeStepper
+
+
+def check_dahlquist_resonance(lam, alpha, cycle=None):
+    """Reject resonance/near resonance for the nonresonant benchmark formula.
+
+    For nonzero real alpha, resonance is lambda = +/- i*alpha.
+    """
+    if alpha == 0:
+        return
+    denominator = alpha**2 + lam**2
+    if denominator == 0:
+        raise ValueError(
+            f"Dahlquist resonance or near resonance at cycle={cycle}: "
+            f"lambda={lam}, alpha={alpha}, |alpha^2 + lambda^2|={abs(denominator):.6e}"
+        )
 
 
 class Dahlquist(Problem):
@@ -53,7 +69,12 @@ class Dahlquist(Problem):
         )
 
     def solve_dahlquist_exact_local(self, t, cycle, t_start, u_start):
+        """Evaluate the closed form with lambda fixed; reject forced resonance."""
         lam_cycle = self.params["lam"](cycle)
+        alpha = self.params["alpha"]
+        check_dahlquist_resonance(lam_cycle, alpha, cycle)
+        if alpha == 0:
+            return u_start * np.exp(lam_cycle * (np.asarray(t) - t_start))
         denominator = self.params["alpha"] ** 2 + lam_cycle**2
         C = np.exp(-lam_cycle * t_start) * (
             u_start
@@ -70,62 +91,59 @@ class Dahlquist(Problem):
         )
         return U
 
-    def solve_dahlquist_exact(self, t):
-        if t < self.t_start:
-            raise ValueError("Target time must be > = initial time")
-        T = self.t_start
-        U = self.u_start
-        cycle = 0
+    def solve_dahlquist_exact_event_cycles(self, num_cycles, dt=1e-3, event_step=1e-2, max_cycle_duration=100):
+        """Sample the closed form between successive upward event crossings.
 
-        while True:
-            lam_cycle = self.params["lam"](cycle)
-            P = 2 * np.pi / np.abs(lam_cycle)
-            T_next = T + P
-            if t <= T_next:
-                return self.solve_dahlquist_exact_local(t, cycle, T, U)
-            U = self.solve_dahlquist_exact_local(T_next, cycle, T, U)
-            T = T_next
-            cycle += 1
+        Lambda changes only at an event, with ``cycle`` and ``u_event`` bound
+        to the cycle index and starting state, as in TimeStepperPropagator.
+        The initial root is skipped until the event function falls below
+        -1e-12, preventing roundoff from producing a zero-length cycle.
+        ``event_step`` must resolve the event crossings; Brent's method refines
+        each bracket to near machine precision. ``dt`` only samples the curve.
+        Returns ``(t_all, u_all, t_events, u_events)``.
+        """
+        if self.event is None:
+            raise ValueError("No event function defined for this problem.")
+        if num_cycles < 0 or dt <= 0 or event_step <= 0 or max_cycle_duration <= 0:
+            raise ValueError("num_cycles must be nonnegative and time increments must be positive.")
 
-    def solve_dahlquist_exact_cycles(self, num_cycles, dt=1e-3):
-        """Compute the exact solution over multiple cycles."""
-
-        t_ev = np.zeros(num_cycles + 1)
-        u_ev = np.zeros(num_cycles + 1, dtype=complex)
-
-        t_ev[0] = self.t_start
-        u_ev[0] = self.u_start
-
-        t_all = []
-        u_all = []
+        t_ev = np.empty(num_cycles + 1)
+        u_ev = np.empty(num_cycles + 1, dtype=complex)
+        t_ev[0], u_ev[0] = self.t_start, self.u_start
+        t_all, u_all = [np.array([self.t_start])], [np.array([self.u_start], dtype=complex)]
 
         for cycle in range(num_cycles):
-            lam = self.params["lam"](cycle)
+            t_start, u_start = t_ev[cycle], u_ev[cycle]
+            available = {**self.params, "cycle": cycle, "u_event": u_start}
+            event_kwargs = {name: available[name] for name in self.event_params}
 
-            # Homogeneous period
-            P = 2 * np.pi / np.abs(lam)
+            def event_at(t):
+                u = self.solve_dahlquist_exact_local(t, cycle, t_start, u_start)
+                return float(self.event(t, u, **event_kwargs))
 
-            # Next cycle endpoint
-            t_ev[cycle + 1] = t_ev[cycle] + P
+            t_left = t_start
+            g_left = event_at(t_left)
+            # Roundoff at a starting root must not create a zero-length cycle.
+            armed = g_left < -1e-12
+            t_limit = t_start + max_cycle_duration
+            while t_left < t_limit:
+                t_right = min(t_left + event_step, t_limit)
+                g_right = event_at(t_right)
+                if armed and g_left < 0 <= g_right:
+                    t_ev[cycle + 1] = brentq(event_at, t_left, t_right, xtol=1e-16)
+                    break
+                armed = armed or g_right < -1e-12
+                t_left, g_left = t_right, g_right
+            else:
+                raise RuntimeError(f"No upward event crossing found for cycle {cycle} before t={t_limit}.")
 
-            # Exact solution at the endpoint
-            u_ev[cycle + 1] = self.solve_dahlquist_exact_local(t_ev[cycle + 1], cycle, t_ev[cycle], u_ev[cycle])
-
-            # Time grid for the current cycle
-            n_steps = max(1, int(np.ceil(P / dt)))
-
-            t_cycle = np.linspace(t_ev[cycle], t_ev[cycle + 1], n_steps + 1)
-
-            # Exact solution on the local time grid
-            u_cycle = self.solve_dahlquist_exact_local(t_cycle, cycle, t_ev[cycle], u_ev[cycle])
-
+            u_ev[cycle + 1] = self.solve_dahlquist_exact_local(t_ev[cycle + 1], cycle, t_start, u_start)
+            n_steps = max(1, int(np.ceil((t_ev[cycle + 1] - t_start) / dt)))
+            t_cycle = np.linspace(t_start, t_ev[cycle + 1], n_steps + 1)[1:]
             t_all.append(t_cycle)
-            u_all.append(u_cycle)
-        t_all = np.concatenate([t if i == 0 else t[1:] for i, t in enumerate(t_all)])
+            u_all.append(self.solve_dahlquist_exact_local(t_cycle, cycle, t_start, u_start))
 
-        u_all = np.concatenate([u if i == 0 else u[1:] for i, u in enumerate(u_all)])
-
-        return t_all, u_all, t_ev, u_ev
+        return np.concatenate(t_all), np.concatenate(u_all), t_ev, u_ev
 
 
 class DahlquistBE(IntegrationMethod):
@@ -155,6 +173,9 @@ class DahlquistExact(IntegrationMethod):
         lam_cycle = lam(cycle)
         t_next = t + h
 
+        check_dahlquist_resonance(lam_cycle, alpha, cycle)
+        if alpha == 0:
+            return u * np.exp(lam_cycle * h)
         denominator = alpha**2 + lam_cycle**2
         C = np.exp(-lam_cycle * t) * (u + (alpha * np.cos(alpha * t) + lam_cycle * np.sin(alpha * t)) / denominator)
 
