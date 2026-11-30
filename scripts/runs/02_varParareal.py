@@ -8,7 +8,7 @@ from batpint.parareal.errors import compute_parareal_errors
 from batpint.parareal.parareal import PararealModified
 from batpint.parareal.plot import plot_error_per_cycle, plot_error_per_iteration
 from batpint.parareal.timestepper_propagator import TimeStepperPropagator
-from batpint.problems.dahlquist import Dahlquist, DahlquistBE, DahlquistExact, solve_dahlquist_cycles
+from batpint.problems.dahlquist import Dahlquist, DahlquistBE, solve_dahlquist_cycles
 
 # from batpint.parareal.propagation_state import PropagationState
 from batpint.timestepping.timestepper import TimeStepper

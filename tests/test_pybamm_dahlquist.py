@@ -47,7 +47,7 @@ def test_import_does_not_run_simulations_or_plot(monkeypatch):
         pytest.fail("Importing the script must not run the demonstration")
 
     monkeypatch.setattr(pybamm, "IDAKLUSolver", unexpected_call)
-    monkeypatch.setattr(Dahlquist, "solve_dahlquist_exact_cycles", unexpected_call)
+    monkeypatch.setattr(Dahlquist, "solve_dahlquist_exact_event_cycles", unexpected_call)
     monkeypatch.setattr(plt, "subplots", unexpected_call)
     monkeypatch.setattr(plt, "show", unexpected_call)
 
@@ -101,7 +101,7 @@ def test_event_arms_below_target_then_detects_upward_crossing(
     dahlquist_script, direction, margin, offset, expected, event_imag
 ):
     model = dahlquist_script.pybammDahlquist(1 + 0j, lam_f=lambda cycle: 1, alpha_v=0)
-    (event,) = model.events
+    event = next(event for event in model.events if event.name == "Upward imaginary-level crossing")
 
     assert event.event_type == pybamm.EventType.TERMINATION
     value = event.expression.evaluate(
@@ -110,6 +110,77 @@ def test_event_arms_below_target_then_detects_upward_crossing(
         inputs={"cycle": 0, "event_imag": event_imag, "event_direction": direction, "event_margin": margin},
     )
     assert float(np.asarray(value).item()) == pytest.approx(expected, abs=1e-14)
+
+
+@pytest.mark.parametrize("frequency, alpha", [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)])
+def test_model_rejects_resonance_even_when_solved_without_propagator(dahlquist_script, frequency, alpha):
+    model = dahlquist_script.pybammDahlquist(1 + 0j, lam_f=lambda cycle: frequency, alpha_v=alpha)
+    solver = pybamm.IDAKLUSolver()
+    inputs = {"cycle": 3, "event_imag": 0, "event_direction": 1, "event_margin": 1}
+
+    with pytest.raises(pybamm.SolverError, match="(?i)resonance"):
+        solver.solve(model, t_eval=[0, 1], inputs=inputs)
+
+
+@pytest.mark.parametrize("frequency", [1 - 1e-12, 1 + 1e-12])
+def test_model_allows_near_resonance(dahlquist_script, frequency):
+    model = dahlquist_script.pybammDahlquist(1 + 0j, lam_f=lambda cycle: frequency, alpha_v=1)
+    solution = pybamm.IDAKLUSolver(rtol=1e-10, atol=1e-12).solve(
+        model,
+        t_eval=[0, 1],
+        inputs={"cycle": 3, "event_imag": 0, "event_direction": 1, "event_margin": 1},
+    )
+
+    assert solution.termination == "final time"
+    assert np.all(np.isfinite(solution.y))
+    # This resonant limit avoids division by the nearly zero closed-form denominator.
+    reference = np.exp(1j * solution.t) * (1 - 0.5j * solution.t) + 0.5j * np.sin(solution.t)
+    np.testing.assert_allclose(solution.y[1, :] + 1j * solution.y[0, :], reference, rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("frequency", [1 - 1e-12, 1 + 1e-12])
+def test_propagator_allows_near_resonance(make_propagator, frequency):
+    propagator = make_propagator(lam=lambda cycle: frequency, alpha=1)
+
+    t_event, u_event, solution = propagator.solve(0, np.array([0.0, 1.0]), cycle=3)
+
+    assert t_event > 0
+    assert solution.termination == "event: Upward imaginary-level crossing"
+    assert np.all(np.isfinite(u_event))
+    assert u_event[0] == pytest.approx(0, abs=1e-8)
+    assert frequency * u_event[1] > 0
+
+
+def test_propagator_checks_resonance_at_each_requested_cycle(make_propagator):
+    propagator = make_propagator(lam=lambda cycle: cycle + 1, alpha=2)
+
+    with pytest.raises(ValueError, match="(?i)resonance") as error:
+        propagator.solve(2 * np.pi, np.array([0.0, 1.0]), cycle=1)
+
+    assert "cycle=1" in str(error.value)
+
+
+def test_model_guard_uses_the_supplied_cycle(dahlquist_script):
+    model = dahlquist_script.pybammDahlquist(1 + 0j, lam_f=lambda cycle: cycle + 1, alpha_v=2)
+
+    with pytest.raises(pybamm.SolverError, match="(?i)resonance"):
+        pybamm.IDAKLUSolver().solve(
+            model,
+            t_eval=[0, 1],
+            inputs={"cycle": 1, "event_imag": 0, "event_direction": 1, "event_margin": 1},
+        )
+
+
+def test_model_allows_zero_forcing_with_zero_frequency(dahlquist_script):
+    model = dahlquist_script.pybammDahlquist(1 + 0j, lam_f=lambda cycle: 0, alpha_v=0)
+    solution = pybamm.IDAKLUSolver().solve(
+        model,
+        t_eval=[0, 1],
+        inputs={"cycle": 0, "event_imag": 0, "event_direction": 1, "event_margin": 1},
+    )
+
+    assert solution.termination == "final time"
+    np.testing.assert_allclose(solution.y[:, -1], [0, 1], rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize("frequency", [0.1, 0.5, 1.0, 1.2, 2.0, 5.0, 10.0])
@@ -151,8 +222,8 @@ def test_forced_consecutive_cycles_match_local_exact_solution(make_propagator, b
         assert u_event[0] == pytest.approx(initial_state[0], abs=1e-8)
         assert lam(cycle) * u_event[1] > 0
 
-        # The forced zero crossings differ from the homogeneous periods used by
-        # solve_dahlquist_exact_cycles, so use the actual cycle start here.
+        # Isolate local integration error using the actual numerical start;
+        # accumulated event errors are checked separately below.
         exact = problem.solve_dahlquist_exact_local(
             solution.t, cycle, t_start, initial_state[1] + 1j * initial_state[0]
         )
@@ -160,6 +231,31 @@ def test_forced_consecutive_cycles_match_local_exact_solution(make_propagator, b
         np.testing.assert_allclose(numerical, exact, rtol=0, atol=1e-6)
 
         t_start, u_start = t_event, u_event
+
+
+def test_forced_event_errors_decrease_against_exact_event_reference(make_propagator):
+    num_cycles = 20
+    problem = Dahlquist(
+        t_start=0,
+        u_start=1 + 0j,
+        lam=lambda cycle: 1j * (1 + 0.01 * cycle),
+        alpha=6.001,
+        event=lambda t, u, cycle, u_event: u.imag - u_event.imag,
+    )
+    _, _, exact_times, exact_states = problem.solve_dahlquist_exact_event_cycles(num_cycles, dt=0.05)
+    errors = []
+    for rtol, atol in [(1e-4, 1e-6), (1e-8, 1e-10)]:
+        propagator = make_propagator(rtol=rtol, atol=atol)
+        times = np.zeros(num_cycles + 1)
+        states = np.empty((num_cycles + 1, 2))
+        states[0] = [0.0, 1.0]
+        for cycle in range(num_cycles):
+            times[cycle + 1], states[cycle + 1] = propagator.propagate(times[cycle], states[cycle], cycle)
+        complex_states = states[:, 1] + 1j * states[:, 0]
+        errors.append([np.max(np.abs(times - exact_times)), np.max(np.abs(complex_states - exact_states))])
+
+    assert np.all(np.array(errors[1]) < np.array(errors[0]) / 100)
+    assert max(errors[1]) < 1e-5
 
 
 def test_fixed_zero_target_from_already_negative_state(make_propagator):

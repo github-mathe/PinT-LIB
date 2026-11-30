@@ -16,13 +16,13 @@ from batpint.parareal.base_propagator import Propagator
 from batpint.parareal.errors import compute_parareal_errors
 from batpint.parareal.parareal import PararealModified
 from batpint.parareal.plot import plot_error_per_cycle, plot_error_per_iteration
-from batpint.problems.dahlquist import Dahlquist
+from batpint.problems.dahlquist import Dahlquist, check_dahlquist_resonance
 
 
 # %%
 # construct pybamm Dahlquist model
 def pybammDahlquist(uStart, lam_f, alpha_v):
-    """Construct and discretise the Dahlquist ODE model."""
+    """Construct the Dahlquist model with a per-cycle forced-resonance guard."""
     model = pybamm.BaseModel()
 
     # variables
@@ -37,7 +37,7 @@ def pybammDahlquist(uStart, lam_f, alpha_v):
 
     # equations
     model.rhs = {uIm: lam * uRe, uRe: -uIm * lam + pybamm.sin(alpha * t)}  # λu + sin(αt)
-    model.variables = {"uIm": uIm, "uRe": uRe}
+    model.variables = {"uIm": uIm, "uRe": uRe, "lambda": lam, "alpha": alpha}
     model.initial_conditions = {uIm: np.imag(uStart), uRe: np.real(uStart)}
     event_imag = pybamm.InputParameter("event_imag")
     event_direction = pybamm.InputParameter("event_direction")
@@ -50,9 +50,23 @@ def pybammDahlquist(uStart, lam_f, alpha_v):
             pybamm.EventType.TERMINATION,
         )
     )
+    if alpha_v != 0:
+        # Here lam is the real frequency omega; complex lambda = i*omega.
+        # It is constant within a cycle, so resonance is rejected at startup.
+        # Unit values keep tiny nonzero detunings outside the solver's root tolerance.
+        model.events.append(
+            pybamm.Event(
+                "Dahlquist resonance",
+                pybamm.sign(alpha**2 - lam**2) ** 2,
+                pybamm.EventType.TERMINATION,
+            )
+        )
     param = pybamm.ParameterValues({"lambda": lam_f, "alpha": alpha_v})
     disc = pybamm.Discretisation()
     param.process_model(model)
+    # Process these scalar outputs eagerly for validation before any solve.
+    model.variables["lambda"] = param.process_symbol(lam)
+    model.variables["alpha"] = param.process_symbol(alpha)
     disc.process_model(model)
     return model
 
@@ -87,8 +101,8 @@ class MyPropagator(Propagator):
         }
 
         starting_solution = pybamm.Solution(
-            all_ts=np.array([t]),
-            all_ys=np.asarray(u).reshape(2, 1),
+            all_ts=[np.array([t])],
+            all_ys=[np.asarray(u).reshape(2, 1)],
             all_models=[self.model],
             all_inputs=[inputs],
             t_event=None,
@@ -98,7 +112,7 @@ class MyPropagator(Propagator):
 
         self.model.set_initial_conditions_from(starting_solution, inplace=True)
 
-        solution = self.solver.solve(self.model, t_eval=np.linspace(t, t_end), inputs=inputs)
+        solution = self.solver.solve(self.model, t_eval=[t, t_end], inputs=inputs)
         if not solution.termination.startswith("event") or solution.t_event is None:
             raise RuntimeError(
                 f"Dahlquist propagation did not reach the requested event at imaginary level {event_imag} "
@@ -108,6 +122,10 @@ class MyPropagator(Propagator):
 
     def solve(self, t, u, cycle):
         """Reach the next upward crossing of the chosen imaginary level."""
+        inputs = {**self.inputs, "cycle": cycle}
+        omega = np.asarray(self.model.variables["lambda"].evaluate(inputs=inputs)).item()
+        alpha = np.asarray(self.model.variables["alpha"].evaluate(inputs=inputs)).item()
+        check_dahlquist_resonance(1j * omega, alpha, cycle)
         u = np.asarray(u).reshape(2)
         level = u[0]
         if self.event_imag is not None:
@@ -136,12 +154,12 @@ class MyPropagator(Propagator):
         t_event, u_event, _ = self.solve(t, u, cycle)
         return t_event, u_event
 
-
+#%%
 def main():
     """Run the Dahlquist comparison and Parareal plots."""
-    # %%
+
     # define dahlquist problem
-    num_cycles = 5
+    num_cycles = 64
     t_start = 0
     uStart = 1. + 0.j
     initial_state = np.array([np.imag(uStart), np.real(uStart)], dtype=float)
@@ -161,36 +179,64 @@ def main():
         t_start=t_start, u_start=uStart, lam=lambda cycle: 1j * lam_function(cycle), alpha=alpha_value, event=event
     )
 
-    # exact solution
-    dtEx = 1e-4
-    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_cycles(num_cycles, dt=dtEx)
+    # Exact local solutions joined at the same upward crossings as PyBaMM.
+    # Homogeneous periods 2*pi/abs(lambda) are not forced event times.
+    dtEx = 1e-5
+    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_event_cycles(num_cycles, dt=dtEx, event_step=1e-1)
 
     # pybamm model
     model = pybammDahlquist(uStart, lam_f=lam_function, alpha_v=alpha_value)
-    propagator = MyPropagator(model=model, solver=pybamm.IDAKLUSolver(rtol=1e-4))
+    solver_options = {
+        #"linear_solver":"SUNLinSol_Dense",
+        #"jacobian":"dense",
+        "max_order_bdf": 5
+    }
+    propagator = MyPropagator(
+        model=model,
+        solver=pybamm.IDAKLUSolver(
+            rtol=1e-12,
+            atol=1e-12,
+            options=solver_options
+        )
+        )
 
     t = 0
     u = initial_state.copy()
+    tEv_all = np.zeros_like(tTh_events)
+    uEv_all = np.zeros_like(uTh_events)
 
+    tEv_all[0] = t
+    uEv_all[0] = uStart
+    err_local = 0.0
     fig, ax = plt.subplots()
+    ax1 = ax.twinx()
+    ax.plot(tTh, np.imag(uTh), "g-", label=r"$\Im(u)$ exact")
+    ax1.plot(tTh, np.real(uTh), "r-", label=r"$\Re(u)$ exact")
     for cycle in range(num_cycles):
         tEv, uEv, solution = propagator.solve(t, u, cycle)
+        tEv_all[cycle + 1] = tEv
+        uEv_all[cycle + 1] = uEv[1] + 1j * uEv[0]
+        # This also checks the ODE independently of accumulated event errors.
+        exact_local = problem.solve_dahlquist_exact_local(solution.t, cycle, t, u[1] + 1j * u[0])
+        numerical_local = solution.y[1, :] + 1j * solution.y[0, :]
+        err_local = max(err_local, np.max(np.abs(numerical_local - exact_local)))
         t = tEv.copy()
         u = uEv.copy()
-        ax.plot(tTh, np.imag(uTh), "g-", label=r"$\Im(u)$ exact" if cycle == 0 else "")
         ax.plot(solution.t, solution.y[0, :], "go", label=r"$\Im(u)$ PyBaMM" if cycle == 0 else "", markersize=3)
-
-        ax1 = ax.twinx()
-        ax1.plot(tTh, np.real(uTh), "r-", label=r"$\Re(u)$ exact" if cycle == 0 else "")
         ax1.plot(solution.t, solution.y[1, :], "ro", label=r"$\Re(u)$ PyBaMM" if cycle == 0 else "", markersize=3)
 
     ax.set_xlabel("t"), ax.set_ylabel(r"$\Im(u)$"), ax.grid()
     ax1.set_ylabel(r"$\Re(u)$")
     fig.legend(loc="upper center", ncol=2)
 
-    # %%
+    err_time = np.linalg.norm(tEv_all - tTh_events, ord=np.inf)
+    err_u = np.linalg.norm(uEv_all - uTh_events, ord=np.inf)
+    print(f"Maximum event-time error: {err_time:.6e}")
+    print(f"Maximum event-state error: {err_u:.6e}")
+    print(f"Maximum local trajectory error: {err_local:.6e}")
+#%%
     # parareal
-    N = 5
+    N = num_cycles
     K = N + 1
     u = initial_state.copy()
     t0 = 0.0
@@ -199,18 +245,15 @@ def main():
     modelF = pybammDahlquist(uStart, lam_f=lam_function, alpha_v=alpha_value)
     modelC = pybammDahlquist(uStart, lam_f=lam_function, alpha_v=alpha_value)
 
-    solver_options = {
-        # "linear_solver":"SUNLinSol_Dense",
-        # "jacobian":"dense",
-        "max_order_bdf": 5
-    }
-    atol = 1e-6
+    rtolFine = 1e-11
+    atol = 1e-11
+    rtolCoarse = rtolFine*100
 
     fine_propagator = MyPropagator(
-        model=modelF, solver=pybamm.IDAKLUSolver(rtol=1e-6, atol=atol, options=solver_options)
+        model=modelF, solver=pybamm.IDAKLUSolver(rtol=rtolFine, atol=atol, options=solver_options)
     )
     coarse_propagator = MyPropagator(
-        model=modelC, solver=pybamm.IDAKLUSolver(rtol=1e-4, atol=atol, options=solver_options)
+        model=modelC, solver=pybamm.IDAKLUSolver(rtol=rtolCoarse, atol=atol, options=solver_options)
     )
 
     # compute fine solution for error analysis
@@ -225,6 +268,11 @@ def main():
             t=tFine_cycles[cycle], u=solutionFine[cycle], cycle=cycle
         )
     uFine_cycles = solutionFine[:, 1] + 1j * solutionFine[:, 0]
+    dtEx = 1e-5
+    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_event_cycles(N, dt=dtEx, event_step=1e-3)
+
+    eps_fine_u = np.max(np.abs(uFine_cycles - uTh_events))
+    eps_fine_t = np.max(np.abs(tFine_cycles - tTh_events))
 
     # parareal solver
     parareal = PararealModified(fine=fine_propagator, coarse=coarse_propagator, coarse_s=coarse_propagator)
@@ -248,22 +296,24 @@ def main():
     ax_left, ax_right = plot_error_per_iteration(
         ax_left,
         ax_right,
-        errTT[:, -1],
-        errU_complex[:, -1],
+        np.max(errTT, axis=1),
+        np.max(errU_complex, axis=1),
         K=K,
         N=N,
         left_style={"label": "Time error"},
         right_style={"label": "Complex state error"},)
     ax_right.plot(
-    range(K + 1), errU_imag[:, -1],
+    range(K + 1), np.max(errU_imag, axis=1),
     color="green", linestyle="--",
     label="Imaginary part error",
     )
     ax_right.plot(
-        range(K + 1), errU_real[:, -1],
+        range(K + 1), np.max(errU_real, axis=1),
         color="red", linestyle="-.",
         label="Real part error",
     )
+    ax_left.axhline(y=eps_fine_t, linestyle='--')
+    ax_right.axhline(y=eps_fine_u, linestyle='--')
 
     ax_left.legend(loc="upper right")
     ax_right.legend(loc="upper right")
@@ -271,6 +321,9 @@ def main():
     fig, (ax_left, ax_right) = plt.subplots(1, 2, figsize=(12, 8), sharex=True)
     ax_left, ax_right = plot_error_per_cycle(ax_left, ax_right, errTT, errU_complex, K=K, N=N)
     fig.legend(handles=ax_left.lines, loc="upper center", ncol=K + 1)
+    ax_left.axhline(y=eps_fine_t, linestyle='--')
+    ax_right.axhline(y=eps_fine_u, linestyle='--')
+
     plt.tight_layout()
     plt.show()
 
