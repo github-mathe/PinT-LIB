@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from batpint.parareal.errors import compute_parareal_errors
+from batpint.parareal.errors import compute_parareal_errors, tolerance_scaled_error
 from batpint.parareal.parareal import PararealModified
 from batpint.parareal.propagation_state import PropagationState
 
@@ -73,6 +73,20 @@ def test_compute_parareal_errors_zero_reference():
     errors = compute_parareal_errors(U, u_exact, relative=True)
     assert errors[0, 0] == 0.0  # zero error on zero reference
     assert errors[0, 1] == np.inf  # nonzero error on zero reference
+
+
+def test_tolerance_scaled_error_broadcasts_fine_reference_over_iterations():
+    reference = np.array([[0.0, -2.0], [3.0, -4.0]])
+    computed = np.array([reference + [[2.0, 3.0], [2.5, 8.0]], reference])
+
+    scaled = tolerance_scaled_error(computed, reference, atol=[1.0, 2.0], rtol=0.5)
+
+    np.testing.assert_array_equal(scaled, [[[2.0, 1.0], [1.0, 2.0]], [[0.0, 0.0], [0.0, 0.0]]])
+
+
+def test_tolerance_scaled_error_rejects_zero_scale():
+    with pytest.raises(ValueError, match="positive"):
+        tolerance_scaled_error([1.0], [0.0], atol=0.0, rtol=1e-7)
 
 
 # --- PararealModified ---
