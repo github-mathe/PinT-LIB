@@ -5,6 +5,26 @@ from typing import Any
 import numpy as np
 
 
+def tolerance_scaled_error(computed, reference, *, atol, rtol):
+    """Return the elementwise absolute error divided by ``atol + rtol * abs(reference)``.
+
+    The reference can broadcast across leading dimensions in the computed values.
+    Each tolerance must be finite, nonnegative, and broadcastable to the reference
+    shape. The resulting scale must be finite and positive for every component.
+    """
+    computed = np.asarray(computed)
+    reference = np.asarray(reference)
+    atol = np.broadcast_to(atol, reference.shape)
+    rtol = np.broadcast_to(rtol, reference.shape)
+    if not np.all(np.isfinite(atol) & (atol >= 0)) or not np.all(np.isfinite(rtol) & (rtol >= 0)):
+        raise ValueError("Error tolerances must be finite and nonnegative.")
+
+    scale = atol + rtol * np.abs(reference)
+    if not np.all(np.isfinite(scale) & (scale > 0)):
+        raise ValueError("The tolerance scale must be finite and positive for every component.")
+    return np.abs(computed - reference) / scale
+
+
 def _norm(value: Any, ord: int | float | None):
     """Return a vector or scalar norm as a Python float."""
     array = np.asarray(value)
