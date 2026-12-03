@@ -15,7 +15,7 @@ class TimeStepper:
     method : IntegrationMethod
         Numerical one-step time integration method.
     dt : float
-        Default time-step size.
+        Default time-step size, stored as a Python float.
     event_tol : float, optional
         Tolerance used for event localization.
     save_history : bool, optional
@@ -25,7 +25,7 @@ class TimeStepper:
     def __init__(self, problem, method, dt, event_tol=1e-6, save_history=False):
         self.problem = problem
         self.method = method
-        self.dt = dt  # Default time step
+        self.dt = float(dt)
         self.event_tol = event_tol  # Tolerance for event detection
         self.state = None
         self.save_history = save_history

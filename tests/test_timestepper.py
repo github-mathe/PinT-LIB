@@ -1,5 +1,6 @@
 """Tests for the TimeStepper: stepping, event detection, and advance methods."""
 
+import numpy as np
 import pytest
 
 from batpint.problems.base_problem import Problem
@@ -29,11 +30,13 @@ def _make_exp_decay_problem():
     return Problem(t_start=0.0, u_start=1.0, rhs=rhs, event=event)
 
 
-def test_timestepper_step_advances_time():
+@pytest.mark.parametrize("dt", [0.1, np.float64(0.1)])
+def test_timestepper_step_advances_time(dt):
     problem = _make_exp_decay_problem()
-    ts = TimeStepper(problem=problem, method=ForwardEuler(), dt=0.1)
+    ts = TimeStepper(problem=problem, method=ForwardEuler(), dt=dt)
     from batpint.parareal.propagation_state import PropagationState
 
+    assert type(ts.dt) is float
     ts.set_state(PropagationState(t=0.0, u=1.0, cycle=0))
     ts.step()
     assert ts.state.t == pytest.approx(0.1)
