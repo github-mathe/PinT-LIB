@@ -163,15 +163,24 @@ class PybammPropagator(Propagator):
 
     def solve(self, t, u, cycle):
 
+        u = copy.deepcopy(u)
         if cycle == 0:
             starting_solution = None
         else:
-            starting_solution = self.make_starting_solution(u)
+            starting_solution = self.make_starting_solution(u.astype(np.float64))
 
-        solution = self.sim.solve(starting_solution=starting_solution, inputs=self.inputs)
+        solution = self.sim.solve(
+            starting_solution=starting_solution,
+        )
         cycle_solution = solution.cycles[-1]
         t_next_local, u_next, up_next = self.extract_state(cycle_solution)
         t_next = t + t_next_local
-        if self.eps_time & self.eps_state:
-            return t_next + self.eps_time, np.vstack((u_next, up_next)) + self.eps_state, cycle_solution
-        return t_next, np.column_stack((u_next, up_next)), cycle_solution
+        U = np.column_stack((u_next, up_next))
+        if self.eps_time:
+            t_next = t_next + self.eps_time
+        if self.eps_state:
+            len_rhs = self._last_step_model.len_rhs  # length of differential states
+
+            U[:len_rhs, 0] += self.eps_state * np.ones(len_rhs)
+            U[len_rhs:, 0] += self.eps_state * 1e-3 * np.ones(self._state_size - len_rhs)
+        return t_next, U, cycle_solution
