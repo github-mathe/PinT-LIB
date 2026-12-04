@@ -19,7 +19,7 @@ atol = DEFAULT_ATOL
 half_cell = True
 exp = "CCCV"  # GITT or CCCV
 nCycles = 1
-num_cycles = 5
+num_cycles = 30
 rtol = 1e-6  # use the same relative tolerance for both calculations
 
 # Space discretization
@@ -85,11 +85,11 @@ for cycle in range(num_cycles):
     # create a solution object
     # with times 0 and states from the last state of the present solution cycle
     init_sol = pybamm.Solution(
-        all_ts=[np.array([0.0])],
-        all_ys=[np.array(sol_end.all_ys[-1], copy=True)],
-        all_models=[sol_end.all_models[-1]],
-        all_inputs=[sol_end.all_inputs[-1]],
-        all_yps=[np.array(sol_end.all_yps[-1], copy=True)] if sol_end.all_yps is not None else None,
+        all_ts=np.array([0.0]),
+        all_ys=np.array(sol_end.all_ys[-1], copy=True),
+        all_models=sol_end.all_models[-1],
+        all_inputs=sol_end.all_inputs[-1],
+        all_yps=np.array(sol_end.all_yps[-1], copy=True) if sol_end.all_yps is not None else None,
         t_event=None,
         y_event=None,
         options=sol_end.user_options,
@@ -113,14 +113,14 @@ print("Maximum absolute difference in end states per cycle: ", np.asarray(diff_u
 print("Maximum absolute difference in end-state derivatives per cycle: ", np.asarray(diff_up_ends))
 
 #%%
-model_name = "DFN"  # DFN or SPMe
+model_name = "SPMe"  # DFN or SPMe
 solver_options = {
-    #"linear_solver":"SUNLinSol_Dense",
-    #"jacobian":"dense",
+    "linear_solver":"SUNLinSol_Dense",
+    "jacobian":"dense",
     "max_order_bdf": 5
     }
 atol = 1e-10
-rtol = 1e-10  # use the same relative tolerance for both calculations
+rtol = 1e-4  # use the same relative tolerance for both calculations
 propagator_1 = make_propagator(
     half_cell=half_cell, exp=exp, nCycles=nCycles, var_pts=var_pts, rtol=rtol, atol=atol, model=model_name, solver_options=solver_options
 )

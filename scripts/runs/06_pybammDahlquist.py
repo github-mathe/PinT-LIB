@@ -8,8 +8,6 @@ Created on Fri Oct 30 12:17:01 2026
 
 # check sundials solvers on ODE for parareal
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pybamm
@@ -161,7 +159,7 @@ def main():
     """Run the Dahlquist comparison and Parareal plots."""
 
     # define dahlquist problem
-    num_cycles = 10
+    num_cycles = 64
     t_start = 0
     uStart = 1. + 0.j
     initial_state = np.array([np.imag(uStart), np.real(uStart)], dtype=float)
@@ -184,7 +182,7 @@ def main():
     # Exact local solutions joined at the same upward crossings as PyBaMM.
     # Homogeneous periods 2*pi/abs(lambda) are not forced event times.
     dtEx = 1e-5
-    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_event_cycles(num_cycles, dt=dtEx, event_step=1e-4)
+    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_event_cycles(num_cycles, dt=dtEx, event_step=1e-1)
 
     # pybamm model
     model = pybammDahlquist(uStart, lam_f=lam_function, alpha_v=alpha_value)
@@ -239,7 +237,7 @@ def main():
 #%%
     # parareal
     N = num_cycles
-    K = N
+    K = N + 1
     u = initial_state.copy()
     t0 = 0.0
 
@@ -247,9 +245,9 @@ def main():
     modelF = pybammDahlquist(uStart, lam_f=lam_function, alpha_v=alpha_value)
     modelC = pybammDahlquist(uStart, lam_f=lam_function, alpha_v=alpha_value)
 
-    rtolFine = 1e-6
-    atol = 1e-12
-    rtolCoarse = 1e-4
+    rtolFine = 1e-11
+    atol = 1e-11
+    rtolCoarse = rtolFine*100
 
     fine_propagator = MyPropagator(
         model=modelF, solver=pybamm.IDAKLUSolver(rtol=rtolFine, atol=atol, options=solver_options)
@@ -270,13 +268,10 @@ def main():
             t=tFine_cycles[cycle], u=solutionFine[cycle], cycle=cycle
         )
     uFine_cycles = solutionFine[:, 1] + 1j * solutionFine[:, 0]
-    dtEx = 1e-3
-    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_event_cycles(N, dt=dtEx, event_step=1e-4)
+    dtEx = 1e-5
+    tTh, uTh, tTh_events, uTh_events = problem.solve_dahlquist_exact_event_cycles(N, dt=dtEx, event_step=1e-3)
 
     eps_fine_u = np.max(np.abs(uFine_cycles - uTh_events))
-    eps_fine_Imu = np.max(np.abs(uFine_cycles.imag - uTh_events.imag))
-    eps_fine_Reu = np.max(np.abs(uFine_cycles.real - uTh_events.real))
-
     eps_fine_t = np.max(np.abs(tFine_cycles - tTh_events))
 
     # parareal solver
@@ -297,7 +292,7 @@ def main():
     errU_complex = compute_parareal_errors(U_complex, uFine_cycles)
 
     # plot the errors per iteration
-    fig_iteration, (ax_left, ax_right) = plt.subplots(1, 2, figsize=(12, 8), sharex=True)
+    fig, (ax_left, ax_right) = plt.subplots(1, 2, figsize=(12, 8), sharex=True)
     ax_left, ax_right = plot_error_per_iteration(
         ax_left,
         ax_right,
@@ -317,34 +312,19 @@ def main():
         color="red", linestyle="-.",
         label="Real part error",
     )
-    ax_left.axhline(y=eps_fine_t, linestyle='--',label = "Fine vs. exact: time error", color="red")
-    ax_right.axhline(y=eps_fine_u, linestyle='--',label = "Fine vs. exact: state error", color="red")
-    ax_right.axhline(y=eps_fine_Imu, linestyle='-.',label = "Fine vs. exact: imaginary part error", color="orange" )
-    ax_right.axhline(y=eps_fine_Reu, linestyle='-.',label = "Fine vs. exact: real part error", color="green" )
+    ax_left.axhline(y=eps_fine_t, linestyle='--')
+    ax_right.axhline(y=eps_fine_u, linestyle='--')
 
-    ax_left.legend(loc="lower left")
-    ax_right.legend(loc="lower left")
-
-
+    ax_left.legend(loc="upper right")
+    ax_right.legend(loc="upper right")
     # plot the errors per cycle
-    fig_cycle, (ax_left, ax_right) = plt.subplots(1, 2, figsize=(12, 8), sharex=True)
+    fig, (ax_left, ax_right) = plt.subplots(1, 2, figsize=(12, 8), sharex=True)
     ax_left, ax_right = plot_error_per_cycle(ax_left, ax_right, errTT, errU_complex, K=K, N=N)
-    fig_cycle.legend(handles=ax_left.lines, loc="upper center", ncol=K + 1)
-    ax_left.axhline(y=eps_fine_t, linestyle='--', label = "Fine vs. exact: time error")
-    ax_right.axhline(y=eps_fine_u, linestyle='--', label = "Fine vs. exact: state error")
+    fig.legend(handles=ax_left.lines, loc="upper center", ncol=K + 1)
+    ax_left.axhline(y=eps_fine_t, linestyle='--')
+    ax_right.axhline(y=eps_fine_u, linestyle='--')
 
     plt.tight_layout()
-
-    save = False
-    if save:
-        results_dir = Path(__file__).resolve().parents[1] / "results" / "dahlquist"
-        results_dir.mkdir(parents=True, exist_ok=True)
-
-        cycle_figure_path = results_dir / f"dahlquist_pybamm_{N}_cycles_per_cycle_rtolF{rtolFine:.0e}_rtolC{rtolCoarse:.0e}_atol{atol:.0e}.pdf"
-        iteration_figure_path = results_dir / f"dahlquist_pybamm_{N}_cycles_per_iteration_rtolF{rtolFine:.0e}_rtolC{rtolCoarse:.0e}_atol{atol:.0e}.pdf"
-        fig_iteration.savefig(iteration_figure_path, bbox_inches="tight")
-        fig_cycle.savefig(cycle_figure_path, bbox_inches="tight")
-
     plt.show()
 
 
