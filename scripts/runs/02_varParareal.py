@@ -289,7 +289,7 @@ for cycle in range(N):
     teFine[cycle + 1], ueFine[cycle + 1] = propagatorF.propagate(teFine[cycle], ueFine[cycle], cycle)
     time_end = time.time()
     ctime_fine[cycle] = time_end - time_start
-    
+
     for i, dtG in enumerate(dtG_values):
 
         timestepperG = TimeStepper(problem=problem, method=methodNum, dt=float(dtG), save_history=False)
