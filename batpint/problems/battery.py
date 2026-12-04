@@ -78,7 +78,7 @@ def make_propagator(
         experiment=batteryExperiment(nCycles, expType=exp),
         parameter_values=make_parameter_values(half_cell),
         var_pts=var_pts,
-        solver=pybamm.IDAKLUSolver(rtol=rtol, atol=atol, options=solver_options),
+        solver=pybamm.IDAKLUSolver(rtol=rtol, atol=atol, options=solver_options, root_tol=1e-10),
         eps_time=eps_time,
         eps_state=eps_state,
     )
