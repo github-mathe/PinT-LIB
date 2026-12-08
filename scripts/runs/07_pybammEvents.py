@@ -20,7 +20,7 @@ from batpint.problems.battery import DEFAULT_ATOL, make_propagator
 
 # %%
 # Script parameters
-model_name = "DFN"  # DFN or SPMe
+model_name = "SPMe"  # DFN or SPMe
 atol = DEFAULT_ATOL
 
 results_dir = Path.cwd().parent / "results" / "test_event"
@@ -40,8 +40,8 @@ var_pts = {
 }
 
 # set tolerances
-rtolFine = 1e-5
-rtolCoarse = 1e-5
+rtolFine = 1e-10
+rtolCoarse = 1e-10
 solver_options = {
     # "linear_solver":"SUNLinSol_Dense",
     # "jacobian":"dense",
@@ -68,6 +68,18 @@ uStart = fine_propagator.u_full.copy()
 len_rhs = fine_propagator._last_step_model.len_rhs
 len_alg = fine_propagator._last_step_model.len_alg
 
+y_slices = fine_propagator._last_step_model.y_slices
+rhs_variables = fine_propagator._last_step_model.rhs
+
+differential_slices = {variable: y_slices[variable] for variable in rhs_variables}
+algebraic_variables = fine_propagator._last_step_model.algebraic
+algebraic_slices = {
+    variable: y_slices[variable] for variable in algebraic_variables
+}
+differential_variables = [variable.name for variable in differential_slices]
+algebraic_variables = [variable.name for variable in algebraic_slices]
+
+
 # %%
 # exact numerical solution
 UFine = np.empty((nCycles + 1, *uStart.shape), dtype=uStart.dtype)
@@ -82,7 +94,7 @@ UFine_alg = UFine[:, len_rhs:, 0]
 
 # define small perturbation in state and time solution
 eps_times = [0]
-eps_states = 1 / 10 ** np.arange(6, 0, -1)
+eps_states = np.geomspace(1e-4, 0.1, 5)
 
 # solve Parareal
 try:
