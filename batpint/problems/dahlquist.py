@@ -76,16 +76,23 @@ class Dahlquist(Problem):
         if alpha == 0:
             return u_start * np.exp(lam_cycle * (np.asarray(t) - t_start))
         denominator = self.params["alpha"] ** 2 + lam_cycle**2
-        C = np.exp(-lam_cycle * t_start) * (
-            u_start
-            + (
-                self.params["alpha"] * np.cos(self.params["alpha"] * t_start)
-                + lam_cycle * np.sin(self.params["alpha"] * t_start)
-            )
-            / denominator
-        )
+        # C = np.exp(-lam_cycle * t_start) * (
+        #     u_start
+        #     + (
+        #         self.params["alpha"] * np.cos(self.params["alpha"] * t_start)
+        #         + lam_cycle * np.sin(self.params["alpha"] * t_start)
+        #     )
+        #     / denominator
+        # )
         U = (
-            C * np.exp(lam_cycle * (t))
+            np.exp(lam_cycle * (t-t_start)) * (
+                u_start
+                + (
+                    self.params["alpha"] * np.cos(self.params["alpha"] * t_start)
+                    + lam_cycle * np.sin(self.params["alpha"] * t_start)
+                )
+                / denominator
+            )
             - (self.params["alpha"] * np.cos(self.params["alpha"] * t) + lam_cycle * np.sin(self.params["alpha"] * t))
             / denominator
         )
@@ -124,15 +131,28 @@ class Dahlquist(Problem):
             t_left = t_start
             g_left = event_at(t_left)
             # Roundoff at a starting root must not create a zero-length cycle.
-            armed = g_left < -1e-12
+            is_negative = g_left < -1e-12
             t_limit = t_start + max_cycle_duration
             while t_left < t_limit:
                 t_right = min(t_left + event_step, t_limit)
                 g_right = event_at(t_right)
-                if armed and g_left < 0 <= g_right:
-                    t_ev[cycle + 1] = brentq(event_at, t_left, t_right, xtol=1e-16)
+                if is_negative and g_left < 0 <= g_right:
+                    while t_right - t_left > 1e-13:
+                        t_mid = t_left + (t_right - t_left) / 2
+                        if t_mid == t_left or t_mid == t_right:
+                            break
+
+                        g_mid = event_at(t_mid)
+                        if g_mid < 0:
+                            t_left, g_left = t_mid, g_mid
+                        else:
+                            t_right, g_right = t_mid, g_mid
+
+                    fraction = -g_left / (g_right - g_left)
+                    t_ev[cycle + 1] = t_left + fraction * (t_right - t_left)
+                    #t_ev[cycle + 1] = brentq(event_at, t_left, t_right, xtol=1e-16)
                     break
-                armed = armed or g_right < -1e-12
+                is_negative = is_negative or g_right < -1e-12
                 t_left, g_left = t_right, g_right
             else:
                 raise RuntimeError(f"No upward event crossing found for cycle {cycle} before t={t_limit}.")
