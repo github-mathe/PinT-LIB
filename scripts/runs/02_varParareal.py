@@ -19,7 +19,7 @@ from batpint.timestepping.timestepper import TimeStepper
 t_start = 0
 u_start = 1 + 0j
 ev_Start = 0  # event start cycle
-dtNum = 0.01
+dtNum = 0.001
 dtEx = 0.001
 
 # define lam and alpha
@@ -44,7 +44,7 @@ methodNum = DahlquistBE()
 # teNum and ueNum are the event times and values for the numerical solution
 # teTh and ueTh are the event times and values for the analytical solution
 
-num_cycles = 20  # number of cycles
+num_cycles = 10  # number of cycles
 try:
     tNum, uNum, teNum, ueNum = solve_dahlquist_cycles(
         problem=problem, method=methodNum, dt=dtNum, num_cycles=num_cycles, terminate_cycle=terminate, save_history=True
@@ -60,13 +60,13 @@ except Exception as e:
     print(f"An error occurred during the simulation: {e}")
 
 # %%
-save = False # set to True to save results
-if save:
-    results_dir = Path("/home/yessima/workspace/PinT/results/dahlquist_ode_be/")  # change this to your desired directory
+save = True # set to True to save results
+results_dir = Path("/home/yessima/workspace/PinT/results/dahlquist_ode_be/")
+if save:  # change this to your desired directory
     common_metadata = {
         "problem": "Dahlquist",
         "alpha": alpha,
-        "num_cycles": 20,
+        "num_cycles": num_cycles,
         "lambda_by_cycle": [lam(cycle) for cycle in range(num_cycles)]
         }
 
@@ -156,7 +156,7 @@ K = N + 1  # Parareal iterations
 dtF = 1e-5  # Fine solver's time steps
 timestepperF = TimeStepper(problem=problem, method=methodNum, dt=dtF, save_history=False)
 propagatorF = TimeStepperPropagator(timestepper=timestepperF, direction=1, terminate_cycle=terminate)
-save = False
+save = True
 dtG = 1e-2
 
 # Coarse solver's time steps
@@ -202,47 +202,6 @@ err_tePararealmax = np.max(err_teParareal, axis=1) # error in event times for th
 err_ueParareal = compute_parareal_errors(U, ueFine) # error in event values per cycle
 err_uePararealmax = np.max(err_ueParareal, axis=1) # error in event values for the Parareal solver
 
-# save
-if save:
-    parareal_values = np.array([
-        [k, n, TT[k, n], U[k, n].real, U[k, n].imag]
-        for k in range(K + 1)
-        for n in range(N + 1)
-    ])
-
-    parareal_errors = np.array([
-        [k, n, err_teParareal[k, n], err_ueParareal[k, n]]
-        for k in range(K + 1)
-        for n in range(N + 1)
-    ])
-
-    max_errors_per_iteration = np.column_stack((
-        np.arange(K + 1),
-        err_tePararealmax,
-        err_uePararealmax,
-    ))
-
-    save_results(
-        results_dir / "parareal_results_{:.1e}_{:.1e}_{:d}_cycles.txt".format(dtF, dtG, N),
-        metadata={
-            **common_metadata,
-            "dtF": dtF,
-            "dtG": dtG,
-            "N": N,
-            "K": K,
-            "reference": "fine solver",
-        },
-        datasets={
-            "parareal_values": parareal_values,
-            "errors_by_iteration_and_window": parareal_errors,
-            "maximum_errors_per_iteration": max_errors_per_iteration,
-        },
-        headers={
-            "parareal_values": "iteration window time state_real state_imag",
-            "errors_by_iteration_and_window": "iteration window time_error state_error",
-            "maximum_errors_per_iteration": "iteration max_time_error max_state_error",
-        },
-    )
 # %%
 # plot error
 # plot error per iteration
@@ -264,7 +223,8 @@ fig.legend(handles=ax_left.lines, loc="upper center", ncol=K + 1)
 plt.tight_layout()
 plt.show()
 
-# %%
+
+#%%
 # error cost
 timestepperF = TimeStepper(problem=problem, method=methodNum, dt=dtF, save_history=False)
 propagatorF = TimeStepperPropagator(timestepper=timestepperF, direction=1, terminate_cycle=terminate)
@@ -321,3 +281,66 @@ plt.grid(True)
 plt.show()
 
 # %%
+print("Run Parareal for different timesteps of the coarse solver")
+
+
+for dtG in dtG_values:
+
+    # Coarse solver's time steps
+    timestepperG = TimeStepper(problem=problem, method=methodNum, dt=dtG, save_history=False)
+    propagatorG = TimeStepperPropagator(timestepper=timestepperG, direction=1, terminate_cycle=terminate)
+
+    # solve the Dahlquist problem using Parareal
+    parareal = PararealModified(fine=propagatorF, coarse=propagatorG, coarse_s=propagatorG)
+    try:
+        TT, U = parareal.solve(t0=t_start, u0=u_start, K=K, N=N)
+    except Exception as e:
+        print(f"Parareal execution failed for dtG={dtG}: {e}")
+
+        # error at the event points for the Parareal solver
+    err_teParareal = compute_parareal_errors(TT, teFine) # error in event times per cycle
+    err_tePararealmax = np.max(err_teParareal, axis=1) # error in event times for the Parareal solver
+    err_ueParareal = compute_parareal_errors(U, ueFine) # error in event values per cycle
+    err_uePararealmax = np.max(err_ueParareal, axis=1) # error in event values for the Parareal solver
+    # save
+    if save:
+        parareal_values = np.array([
+            [k, n, TT[k, n], U[k, n].real, U[k, n].imag]
+            for k in range(K + 1)
+            for n in range(N + 1)
+        ])
+
+        parareal_errors = np.array([
+            [k, n, err_teParareal[k, n], err_ueParareal[k, n]]
+            for k in range(K + 1)
+            for n in range(N + 1)
+        ])
+
+        max_errors_per_iteration = np.column_stack((
+            np.arange(K + 1),
+            err_tePararealmax,
+            err_uePararealmax,
+        ))
+
+        save_results(
+            results_dir / "parareal_results_dtF_{:.1e}_dtG_{:.1e}_{:d}_cycles.txt".format(dtF, dtG, N),
+            metadata={
+                **common_metadata,
+                "dtF": dtF,
+                "dtG": dtG,
+                "N": N,
+                "K": K,
+                "reference": "fine solver",
+            },
+            datasets={
+                "parareal_values": parareal_values,
+                "errors_by_iteration_and_window": parareal_errors,
+                "maximum_errors_per_iteration": max_errors_per_iteration,
+            },
+            headers={
+                "parareal_values": "iteration window time state_real state_imag",
+                "errors_by_iteration_and_window": "iteration window time_error state_error",
+                "maximum_errors_per_iteration": "iteration max_time_error max_state_error",
+            },
+        )
+
